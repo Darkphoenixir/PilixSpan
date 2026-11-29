@@ -1,59 +1,84 @@
-# PilixSpan for Windows
+<div align="center">
 
-PilixSpan shares one Windows display with another PC. It tries the direct route over a LAN or private VPN first. With relay setup on both PCs, it can fall back to an encrypted connection through the internet. Sessions are view-only and require local approval.
+<img src="docs/images/cover.jpg" alt="PilixSpan, screen sharing for Windows" width="100%">
 
-## Start a session
+**View a Windows display from another PC, on the same network or across the internet.**
 
-1. Extract the Windows x64 ZIP on both PCs and open `PilixSpan.exe`. Keep the `runtime` folder next to the executable.
-2. On the host, select the network address the viewer can reach and the display you want to share. Choose **Create invite** and send the code privately to the viewer. The code expires after five minutes or one authenticated connection.
-3. On the other PC, paste the code and choose **Connect**. The request appears in the existing PilixSpan window without opening a pop-up or bringing it to the foreground. On the host, check the viewer and choose **Allow viewing** within 45 seconds.
-4. To end the session, choose **Stop sharing** on the host or **Disconnect** on the viewer. Closing or minimizing the host's sharing window also stops capture. Windows lock and sign-out end the session.
+[![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-17273B?style=flat-square)](https://github.com/Darkphoenixir/PilixSpan/releases)
+[![Source version 0.4.0](https://img.shields.io/badge/source-v0.4.0-006958?style=flat-square)](PilixSpan.csproj)
+[![Host approval required](https://img.shields.io/badge/session-host%20approval-006958?style=flat-square)](#session-privacy)
 
-The host accepts one-time invites on TCP port `46835`. Paired availability uses TCP port `46836` on the selected address. Both ports are TCP.
+[**Windows downloads**](https://github.com/Darkphoenixir/PilixSpan/releases) · [Screenshots](#screenshots) · [Quick start](#quick-start) · [Internet setup](#connect-across-networks)
 
-## Connect from a different network
+</div>
 
-1. Run PilixSpan 0.4 on both PCs. In **Devices**, select **Import relay setup** and choose the same private `PilixSpan-Relay-Setup.json` file on each PC. That file grants access to the relay. Keep it private and distribute it separately from the app ZIP.
-2. On the host, select the local network address for automatic direct-first connections, or select **Internet relay only**. Choose **Create invite** and wait until the invite shows that the relay is ready.
-3. On the viewer, paste the new invite and choose **Connect**. The host approves inside PilixSpan as usual. For later sessions, pair the PCs once and enable availability on the host. Saved devices can also use the relay.
+## Screenshots
 
-Both PCs open outbound HTTPS WebSocket connections to the relay. You don't need to forward a router port for this path. PilixSpan still verifies the pinned certificate and runs its own TLS session between the two PCs. The relay forwards encrypted data and sees connection metadata such as when the two devices connect and how much encrypted data they send. The [relay deployment notes](relay/README.md) describe the Worker and its access key.
+![PilixSpan live viewer with a shared design review, session chat, and a pending file offer](docs/images/live-viewer.png)
 
-If you operate your own routed private network, choose the host’s private tunnel address for a direct connection. A private LAN address such as `192.168.x.x` cannot reach the host across the public internet on its own. A consumer VPN that only routes internet traffic through a provider’s exit node does not by itself put both PCs on a shared private network. [Private IPv4 addresses](https://www.rfc-editor.org/rfc/rfc1918) · [WireGuard quick start](https://www.wireguard.com/quickstart/)
+*The viewer can fit the shared screen, switch to full screen, chat, and choose whether to save an incoming file.*
 
-## Diagnose a timeout
+| Connection dashboard | Device settings |
+| :---: | :---: |
+| [![PilixSpan connection dashboard with a display selector, invite entry, and saved host](docs/images/connection-dashboard.png)](docs/images/connection-dashboard.png) | [![PilixSpan Devices page showing relay setup, availability, and trusted viewers](docs/images/trusted-devices.png)](docs/images/trusted-devices.png) |
+| Share a display, enter an invite, or reconnect to a paired host. | Manage relay setup, sign-in launch, availability, and pairing revocation. |
 
-1. On the host, leave the invite screen open or enable paired availability on the interface you intend to use. Check the address and port shown by PilixSpan. The invite screen has a **Copy TCP test** button.
-2. On the viewer, run the copied command in PowerShell while the host is listening. For a paired connection, use `Test-NetConnection -ComputerName <host-private-or-tunnel-IP> -Port 46836`, replacing the address placeholder. Check `TcpTestSucceeded`, `InterfaceAlias`, and `SourceAddress`. [Microsoft Test-NetConnection reference](https://learn.microsoft.com/en-us/powershell/module/nettcpip/test-netconnection)
-3. If direct TCP fails from another location, confirm both PCs imported the same relay setup and that the host is online. If the app reports the relay is unreachable, check whether each network allows outbound HTTPS WebSockets. If you expect a direct connection, check the address and route. Guest Wi-Fi isolation, separate VLANs, an unavailable VPN, and firewall policy can all block the path. On a network you administer, permit inbound TCP only for `PilixSpan.exe`, the required port, and the intended viewer or VPN subnet. [Windows Firewall rules](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules)
-4. Once TCP succeeds, use the error in PilixSpan to check the next stage. A certificate mismatch means the responding device’s identity differs from the invite or saved pairing. When the app shows **Waiting for approval**, look inside the host’s existing PilixSpan window. The host must approve the request within 45 seconds.
+*Screenshots were captured from the Windows app using demo data. The viewer screenshot used a synthetic desktop sent through the live relay.*
 
-If ExpressVPN is running alongside your LAN or private VPN, check its local network access and routing settings on the two PCs. [ExpressVPN LAN access guide](https://www.expressvpn.com/support/troubleshooting/restore-lan-access/)
+## Quick start
 
-## Pair once and reconnect
+1. Get the Windows x64 ZIP from [Releases](https://github.com/Darkphoenixir/PilixSpan/releases). Extract it on both PCs and open `PilixSpan.exe`. Keep the bundled `runtime` folder beside it.
+2. On the host, select the network address and display, then choose **Create invite**. Share the invite privately. It expires after five minutes or one authenticated connection.
+3. On the viewer, paste the invite and choose **Connect**. On the host, verify the request and select **Allow viewing** in the existing PilixSpan window within 45 seconds.
+4. Use **Stop sharing** on the host or **Disconnect** on the viewer. Minimizing the host’s sharing window, closing it, locking Windows, or signing out also ends sharing.
 
-1. On the viewer, open **Chat and files** during an approved invite session and choose **Pair with this host**.
-2. On the host, open **Chat and files**, verify the peer, and choose **Trust device**.
-3. On the host, end the session. In **Devices**, choose the network address and select **Enable availability**, then **Done**.
-4. Next time, select the host under **Paired hosts** and choose **Connect to device**. The host approves the viewing request in its existing window. No new invite is needed.
+### Connect across networks
 
-On the host, **Devices** can reopen PilixSpan at Windows sign-in. It opens as a regular desktop window and restores availability if the selected network address is assigned. Windows lock pauses availability. Unlocking restores it. To stop listening, choose **Disable availability** or close PilixSpan. **Revoke pairing** blocks a viewer's existing credential. If a host's private IP changes, the viewer can update it in **Devices** while keeping the original identity check. If the host address selected for availability changes, enable availability on its new address.
+Use **v0.4 or newer** on both PCs. Open **Devices → Import relay setup** and import the same private `PilixSpan-Relay-Setup.json` file on each PC. Obtain the file from the relay operator and share it privately.
 
-## Session behavior
+On the host, select your LAN address for direct-first connections with relay fallback, or select **Internet relay only**. Create an invite and wait for the relay-ready status. Both PCs use outbound HTTPS WebSockets for this path. The [Cloudflare deployment guide](relay/README.md) explains how to run a relay and create its setup file.
 
-PilixSpan uses TLS with a SHA-256 certificate pin and a random 128-bit secret. One-time invites use a per-invite certificate. Paired devices use a persistent host pin and an individually revocable pairing secret. The saved IP routes the connection. Windows Data Protection protects the saved device book for the current user. The host's window and tray icon show the active session.
+### Pair once and reconnect
 
-- **Pause** stops screen capture and clears the viewer's last image. The host can resume or change the stream quality while connected. Data saver, Balanced, and Detail target up to 800 × 450, 1280 × 720, and 1920 × 1080 for widescreen displays, respectively. Display size, capture speed, and network throughput determine the realized quality and frame rate.
-- The viewer can choose **Fit**, **Actual size**, or **Full screen**. Use F11 to toggle full screen or Esc to exit it.
-- **Chat and files** opens inside the session window. A file offer appears there, and the recipient chooses whether and where to save it. Each file can be up to 4 MiB. Received files are never opened automatically, and existing files are kept.
-- Use version 0.4 on both PCs for internet invites. Version 0.4 can also view earlier direct invites and use existing saved pairings.
+During an approved invite session, open **Chat and files** on the viewer and select **Pair with this host**. The host approves the pairing with **Trust device**. After the session, the host can open **Devices**, choose an address, and select **Enable availability**.
+
+On later visits, select the host under **Paired hosts** and choose **Connect to device**. Each viewing session still requires local approval. The host can revoke a viewer from **Devices**. The viewer can update a host’s IP while keeping the same device identity check.
+
+## Session privacy
+
+| Path | How it connects |
+| --- | --- |
+| Direct | TCP over a LAN or a routed private VPN. One-time invites use port `46835` and paired availability uses port `46836`. |
+| Internet relay | Both PCs make outbound HTTPS WebSocket connections to a Cloudflare Worker. The Worker forwards the encrypted stream and can see metadata such as connection timing and traffic volume. |
+
+PilixSpan uses pinned TLS between the two PCs on either path. One-time invite secrets are randomly generated. Saved pairings use an individually revocable credential, protected by Windows Data Protection. The host’s window and tray icon show the active session, and the host can pause screen capture or stop sharing at any time.
+
+Sessions are view-only. The viewer can choose fit, actual size, or full screen. Each file transfer is limited to 4 MiB and requires the recipient to pick a save location.
+
+<details>
+<summary><strong>Connection troubleshooting</strong></summary>
+
+- **Direct timeout.** Keep the host invite or paired availability open. On the viewer, run the host’s **Copy TCP test** command in PowerShell. For a paired session, use `Test-NetConnection -ComputerName <host-IP> -Port 46836` with the host’s address. Check `TcpTestSucceeded`, `InterfaceAlias`, and `SourceAddress`. [Microsoft Test-NetConnection reference](https://learn.microsoft.com/en-us/powershell/module/nettcpip/test-netconnection)
+- **No route.** Direct connections need a path between the two PCs. Private IPv4 addresses such as `192.168.x.x` reach their local or routed private network. Guest Wi-Fi isolation, VLAN separation, VPN routing, and firewall policy can prevent a direct connection. [Private IPv4 addresses](https://www.rfc-editor.org/rfc/rfc1918) · [WireGuard quick start](https://www.wireguard.com/quickstart/)
+- **Firewall or VPN.** On a network you administer, scope the inbound rule to `PilixSpan.exe`, the required port, and the intended viewer or VPN subnet. The relay path requires outbound HTTPS WebSockets on both networks. [Windows Firewall rules](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules) · [ExpressVPN LAN access guide](https://www.expressvpn.com/support/troubleshooting/restore-lan-access/)
+- **Relay unavailable.** Check that both PCs imported the same private setup, that the host is online, and that the invite or paired availability is active.
+- **Certificate mismatch.** Verify the responding host and ask for a fresh invite or pair again. **Waiting for approval** means the encrypted connection is open and the host can act in the existing PilixSpan window.
+
+</details>
 
 ## Build from source
 
-With the .NET 10 SDK on Windows, run `dotnet build PilixSpan.csproj -c Release`. The Windows x64 package includes an app-local .NET 10 Windows Desktop runtime.
+Build with the .NET 10 SDK on Windows.
 
-## DorsanDesk inspection
+```powershell
+dotnet build PilixSpan.csproj -c Release
+```
 
-The DorsanDesk reference supplied the host and guest workflow, chat, and file exchange. PilixSpan uses its own interface and direct connection protocol. [DorsanDesk product page](https://dorsandesk.ir/)
+See [relay/README.md](relay/README.md) for the Worker deployment and its access key. Keep relay setup files separate from source and release archives.
 
-The direct endpoint and known-host design was informed by documentation and source from these projects. [RustDesk settings](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/) · [TigerVNC viewer](https://tigervnc.org/doc/vncviewer.html) · [Syncthing device ID source](https://github.com/syncthing/syncthing/blob/main/lib/protocol/deviceid.go)
+<details>
+<summary><strong>Project references</strong></summary>
+
+The host approval, chat, and file-exchange workflow was informed by [DorsanDesk](https://dorsandesk.ir/). The direct connection and known-host design drew on [RustDesk settings](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/), the [TigerVNC viewer](https://tigervnc.org/doc/vncviewer.html), and [Syncthing’s device ID source](https://github.com/syncthing/syncthing/blob/main/lib/protocol/deviceid.go).
+
+</details>
