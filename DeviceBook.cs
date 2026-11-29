@@ -9,7 +9,12 @@ namespace PilixSpan;
 internal sealed record SavedHost(Guid Id, string Name, string Ticket)
 {
     internal Invite Connection => Invite.Decode(Ticket);
-    public override string ToString() => $"{Name} · {Connection.Endpoint.Address}";
+    public override string ToString()
+    {
+        Invite invite = Connection;
+        return invite.Protocol == Invite.RelayVersion && IPAddress.IsLoopback(invite.Endpoint.Address)
+            ? $"{Name} · Internet relay" : $"{Name} · {invite.Endpoint.Address}";
+    }
 }
 
 internal sealed record TrustedViewer(Guid Id, string Name, byte[] TokenHash, string LastPairedAddress)
@@ -18,7 +23,7 @@ internal sealed record TrustedViewer(Guid Id, string Name, byte[] TokenHash, str
 }
 
 internal sealed record DeviceSettings(SavedHost[] Hosts, TrustedViewer[] Viewers, byte[]? Certificate,
-    byte[]? Fingerprint, string? AvailableAddress);
+    byte[]? Fingerprint, string? AvailableAddress, RelaySetup? Relay = null);
 
 internal sealed class DeviceBook
 {
@@ -46,6 +51,7 @@ internal sealed class DeviceBook
                     loaded.Viewers.Any(device => device.TokenHash.Length != 32) ||
                     loaded.Certificate is not null && loaded.Fingerprint?.Length != 32 ||
                     loaded.Viewers.Length > 0 && loaded.Certificate is null ||
+                    loaded.Relay?.IsValid == false ||
                     loaded.Hosts.Any(host => !IsPairedTicket(host.Connection)))
                     throw new InvalidDataException("Device settings are invalid.");
                 settings = loaded;
@@ -63,6 +69,9 @@ internal sealed class DeviceBook
     internal IReadOnlyList<SavedHost> Hosts => settings.Hosts;
     internal IReadOnlyList<TrustedViewer> Viewers => settings.Viewers;
     internal string? AvailableAddress => settings.AvailableAddress;
+    internal RelaySetup? Relay => settings.Relay;
+    internal string PairedRelayRoom => RelaySetup.Room(settings.Fingerprint ??
+        throw new InvalidOperationException("Pair a viewer before opening the internet relay."));
 
     internal PeerListener OpenListener(IPAddress address, int port = PairedPort)
     {
@@ -84,7 +93,7 @@ internal sealed class DeviceBook
         return null;
     }
 
-    internal (TrustedViewer Viewer, Invite Ticket) Grant(string viewer, IPAddress remote, IPAddress address)
+    internal (TrustedViewer Viewer, Invite Ticket) Grant(string viewer, string remote, IPAddress address)
     {
         var profile = settings;
         if (profile.Viewers.Length >= DeviceLimit)
@@ -101,9 +110,10 @@ internal sealed class DeviceBook
         }
 
         byte[] secret = RandomNumberGenerator.GetBytes(Invite.SecretSize);
-        var trusted = new TrustedViewer(Guid.NewGuid(), viewer, SHA256.HashData(secret), remote.ToString());
+        var trusted = new TrustedViewer(Guid.NewGuid(), viewer, SHA256.HashData(secret), remote);
         Save(profile with { Viewers = [.. profile.Viewers, trusted] });
-        return (trusted, new Invite(new IPEndPoint(address, PairedPort), profile.Fingerprint!, secret));
+        return (trusted, new Invite(new IPEndPoint(address, PairedPort), profile.Fingerprint!, secret,
+            IPAddress.IsLoopback(address) && Relay is not null ? Invite.RelayVersion : Invite.Version));
     }
 
     internal void Remember(string name, Invite ticket)
@@ -137,8 +147,10 @@ internal sealed class DeviceBook
     }
 
     internal void SetAvailableAddress(IPAddress? address) => Save(settings with { AvailableAddress = address?.ToString() });
+    internal void SetRelay(RelaySetup? relay) => Save(settings with { Relay = relay });
 
-    internal static bool IsPairedTicket(Invite ticket) => ticket.Protocol == Invite.Version && ticket.Endpoint.Port == PairedPort;
+    internal static bool IsPairedTicket(Invite ticket) => ticket.Protocol is Invite.Version or Invite.RelayVersion &&
+        ticket.Endpoint.Port == PairedPort;
 
     private void Save(DeviceSettings updated)
     {

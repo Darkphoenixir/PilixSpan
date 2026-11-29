@@ -9,6 +9,6 @@
     <AssemblyName>PilixSpan</AssemblyName>
     <Product>PilixSpan</Product>
     <Description>Direct Windows screen sharing with approved device pairing.</Description>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
   </PropertyGroup>
 </Project>

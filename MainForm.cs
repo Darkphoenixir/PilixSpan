@@ -213,6 +213,8 @@ internal sealed partial class MainForm : Form
                     addresses.Items.Add(new NetworkChoice(entry.Address, adapter.Name));
             }
         }
+        if (devices.Relay is not null)
+            addresses.Items.Add(new NetworkChoice(IPAddress.Loopback, "Internet relay only"));
 
         displays.Items.Clear();
         int number = 0;
@@ -232,9 +234,10 @@ internal sealed partial class MainForm : Form
 
         hostButton.Enabled = addresses.SelectedItem is not null && displays.SelectedItem is not null;
         if (!hostButton.Enabled)
-            SetStatus(ReadyLabel, "Connect this PC to a private IPv4 network, then refresh.");
+            SetStatus(ReadyLabel, "Connect to a private IPv4 network or import relay setup in Devices.");
         else
-            SetStatus(ReadyLabel, "Both PCs need a route to each other over your LAN or private VPN.");
+            SetStatus(ReadyLabel, devices.Relay is null ? "Direct connections use a LAN or private VPN. Import relay setup in Devices for internet access." :
+                "Direct connections are preferred. Internet relay is configured.");
     }
 
     private async Task RunAsync(Func<CancellationToken, Task<string>> run)
@@ -248,11 +251,14 @@ internal sealed partial class MainForm : Form
         string result;
         try { result = await run(cancellation.Token); }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { result = "Session ended."; }
-        catch (OperationCanceledException) { result = "The connection timed out."; }
+        catch (OperationCanceledException) { result = "The connected session stopped responding."; }
         catch (EndOfStreamException) { result = "The peer closed the connection."; }
-        catch (AuthenticationException) { result = "Could not verify the peer's encrypted connection. Try a new invite."; }
+        catch (AuthenticationException ex) { result = ex.Message; }
+        catch (ConnectionIssue ex) { result = ex.Message; }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
         { result = "Another listener is using port 46835 on this address."; }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressNotAvailable)
+        { result = "That address is no longer assigned to this PC. Refresh the network addresses and try again."; }
         catch (SocketException) { result = "Could not reach the selected address. Check the network and firewall."; }
         catch (Exception ex) when (ex is IOException or InvalidDataException)
         { result = "The connection closed or returned unreadable data."; }
@@ -283,9 +289,24 @@ internal sealed partial class MainForm : Form
         using var host = await Task.Run(() => new HostInvite(address), cancellation);
         cancellation.ThrowIfCancellationRequested();
 
+        string route = $"Direct address · {host.Code.Endpoint}";
+        if (devices.Relay is { } relay)
+        {
+            SetStatus("Opening internet relay", "Registering this one-time invite.");
+            try
+            {
+                await host.EnableRelayAsync(relay, cancellation);
+                route = IPAddress.IsLoopback(address) ? "Internet relay ready" : $"Direct + internet relay · {host.Code.Endpoint}";
+            }
+            catch (IOException) when (!IPAddress.IsLoopback(address))
+            { route = $"Internet relay unavailable · Direct address {host.Code.Endpoint}"; }
+        }
+
         var invite = Card();
         invite.Controls.Add(TextLabel("Send this invite to your viewer", 19F, FontStyle.Bold, Ink));
-        invite.Controls.Add(TextLabel("One use · Expires in five minutes", 11F, FontStyle.Regular, Muted));
+        var remaining = TextLabel("One use · 5:00 remaining", 11F, FontStyle.Regular, Muted);
+        invite.Controls.Add(remaining);
+        invite.Controls.Add(TextLabel(route, 11F, FontStyle.Regular, Ink));
         var code = Input("");
         code.Text = host.Code.Encode();
         code.ReadOnly = true;
@@ -306,15 +327,36 @@ internal sealed partial class MainForm : Form
                 SetStatus("Waiting for viewer", "The clipboard is busy. Copy the selected invite when it is available.");
             }
         };
-        invite.Controls.Add(ButtonRow(copy, StopButton("Cancel invite")));
+        var copyTest = ActionButton("Copy TCP test", secondary: true);
+        copyTest.Enabled = !IPAddress.IsLoopback(address);
+        copyTest.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText($"Test-NetConnection -ComputerName {host.Code.Endpoint.Address} -Port {host.Code.Endpoint.Port}");
+                SetStatus("Waiting for viewer", "Send the copied PowerShell command to the viewer to check if this address is reachable.");
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            { SetStatus("Waiting for viewer", $"The clipboard is busy. The viewer can test {host.Code.Endpoint}."); }
+        };
+        invite.Controls.Add(ButtonRow(copy, copyTest, StopButton("Cancel invite")));
         invite.Controls.Add(TextLabel("The viewing request will appear here when your peer connects.", 10F, FontStyle.Regular, Muted));
         ShowPage(invite);
-        SetStatus("Waiting for viewer", $"Listening on {host.Code.Endpoint}.");
+        SetStatus("Waiting for viewer", route);
 
         PeerConnection accepted;
         using (var expiry = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+        using (var countdown = new System.Windows.Forms.Timer { Interval = 1000 })
         {
+            long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            countdown.Tick += (_, _) =>
+            {
+                int seconds = Math.Max(0, (int)Math.Ceiling((HostInvite.Lifetime -
+                    System.Diagnostics.Stopwatch.GetElapsedTime(startedAt)).TotalSeconds));
+                remaining.Text = $"One use · {seconds / 60}:{seconds % 60:00} remaining";
+            };
             expiry.CancelAfter(HostInvite.Lifetime);
+            countdown.Start();
             try { accepted = await host.AcceptAsync(expiry.Token); }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             { return "Invite expired. Create a new one to try again."; }
@@ -341,8 +383,10 @@ internal sealed partial class MainForm : Form
             }
 
             var settings = new ShareSettings();
+            if (peer.IsRelayed)
+                settings.Quality = CaptureQuality.Presets[0];
             SessionPairing? pairing = trustedName is null ?
-                new SessionPairing(wire, devices, peer.Address, address, session.Token, StopActivity) : null;
+                new SessionPairing(wire, devices, peer.Address, address, session.Token, StopActivity, peer.IsRelayed) : null;
             var tools = new SessionTools(wire, session.Token, StopActivity, pairing);
             ShowSharing(peer, display, settings, tools);
             await peer.SendApprovalAsync(true, session.Token);
@@ -368,7 +412,7 @@ internal sealed partial class MainForm : Form
         var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var request = Card();
         request.Controls.Add(TextLabel("Allow this viewer?", 19F, FontStyle.Bold, Ink));
-        string viewer = trustedName is null ? peer.Address.ToString() : $"{trustedName} · Paired device · {peer.Address}";
+        string viewer = trustedName is null ? $"Viewer {peer.PeerDescription}" : $"{trustedName} · Paired device · {peer.PeerDescription}";
         request.Controls.Add(TextLabel(viewer, 11F, FontStyle.Bold, Ink));
         request.Controls.Add(TextLabel($"Requested display · {display}", 11F, FontStyle.Regular, Muted));
         request.Controls.Add(TextLabel("They will see what appears on that display until you stop sharing.",
@@ -419,7 +463,7 @@ internal sealed partial class MainForm : Form
         KeepWorkingArea();
         var banner = Card();
         banner.Controls.Add(TextLabel("Sharing your display", 17F, FontStyle.Bold, Ink));
-        banner.Controls.Add(TextLabel($"{display.ShortName} · Viewer {peer.Address}", 11F, FontStyle.Regular, Muted));
+        banner.Controls.Add(TextLabel($"{display.ShortName} · Viewer {peer.PeerDescription}", 11F, FontStyle.Regular, Muted));
         var quality = Choice();
         quality.Width = 124;
         quality.AccessibleName = "Stream quality";
@@ -487,17 +531,32 @@ internal sealed partial class MainForm : Form
     private async Task<string> JoinAsync(Invite invite, CancellationToken cancellation)
     {
         var connecting = Card();
-        connecting.Controls.Add(TextLabel("Waiting for the host", 19F, FontStyle.Bold, Ink));
-        connecting.Controls.Add(TextLabel($"Connecting directly to {invite.Endpoint}.", 11F, FontStyle.Regular, Muted));
+        var heading = TextLabel("Contacting the host", 19F, FontStyle.Bold, Ink);
+        connecting.Controls.Add(heading);
+        var route = TextLabel(IPAddress.IsLoopback(invite.Endpoint.Address) && invite.Protocol == Invite.RelayVersion
+            ? "Connecting through the internet relay." : $"Trying the direct route to {invite.Endpoint}.", 11F, FontStyle.Regular, Muted);
+        connecting.Controls.Add(route);
         connecting.Controls.Add(ButtonRow(StopButton("Cancel connection")));
         ShowPage(connecting);
-        SetStatus("Connecting", "The host must approve the request.");
-        using PeerConnection peer = await PeerConnection.ConnectAsync(invite, cancellation);
-        if (!await peer.ReadApprovalAsync(cancellation))
-            return "The host declined the viewing request or it expired.";
+        SetStatus("Connecting", devices.Relay is null ? "Direct connections require a LAN or private VPN route." :
+            "PilixSpan will use the internet relay if the direct route fails.");
+        var progress = new Progress<string>(description => { if (!route.IsDisposed) route.Text = description; });
+        using PeerConnection peer = await PeerConnection.ConnectAsync(invite, cancellation, devices.Relay,
+            () => ((IProgress<string>)progress).Report("Connecting through the internet relay."));
+        heading.Text = "Waiting for the host";
+        SetStatus("Waiting for approval", "The encrypted connection is open. The host approves inside the PilixSpan window.");
+        try
+        {
+            if (!await peer.ReadApprovalAsync(cancellation))
+                return "The host declined, was busy, or the viewing request expired.";
+        }
+        catch (EndOfStreamException)
+        {
+            return "The host closed before approval. Check that the invite is current or that this PC is still trusted.";
+        }
 
         var wire = new SessionWire(peer.Channel);
-        SessionPairing? pairing = invite.Protocol == Invite.Version && !DeviceBook.IsPairedTicket(invite) ?
+        SessionPairing? pairing = invite.Protocol >= Invite.Version && !DeviceBook.IsPairedTicket(invite) ?
             new SessionPairing(wire, devices, peer.Address, null, cancellation, StopActivity) : null;
         SessionTools? tools = invite.Protocol >= Invite.ToolsVersion ? new SessionTools(wire, cancellation, StopActivity, pairing) : null;
         var viewer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0) };
@@ -547,7 +606,8 @@ internal sealed partial class MainForm : Form
         viewer.Controls.Add(actions, 0, 1);
         viewer.SetColumnSpan(actions, 2);
         ShowPage(viewer);
-        string details = $"Connected directly to {peer.Address} · View only";
+        string details = peer.IsRelayed ? "Connected through the encrypted internet relay · View only" :
+            $"Connected directly to {peer.Address} · View only";
         SetStatus("Viewing live", details);
         while (true)
         {
@@ -706,7 +766,7 @@ internal sealed partial class MainForm : Form
 
     private sealed record NetworkChoice(IPAddress Address, string Adapter)
     {
-        public override string ToString() => $"{Address} · {Adapter}";
+        public override string ToString() => IPAddress.IsLoopback(Address) ? Adapter : $"{Address} · {Adapter}";
     }
 
     private sealed record DisplayChoice(string Name, int Number, bool Primary, Size Size)

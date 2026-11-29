@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace PilixSpan;
 
@@ -56,8 +57,8 @@ internal sealed partial class MainForm
             devicesButton.Text = "Devices";
             ShowPage(home);
             RefreshSavedHosts();
-            SetStatus(ReadyLabel, pairedListener is null ? "Both PCs need a route over your LAN or private VPN." :
-                $"Available to paired devices on {pairedListener.Endpoint.Address}.");
+            SetStatus(ReadyLabel, pairedListener is not null ? AvailabilityText(pairedListener.Endpoint.Address) :
+                devices.Relay is null ? "Direct connections use your LAN or private VPN." : "Internet relay is configured.");
         }
         else
         {
@@ -77,7 +78,7 @@ internal sealed partial class MainForm
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 2, Margin = new Padding(0) };
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        page.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(156)));
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(218)));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var settings = Card(new Padding(0, 0, 0, 8));
         settings.Controls.Add(TextLabel("Availability", 17F, FontStyle.Bold, Ink));
@@ -103,9 +104,26 @@ internal sealed partial class MainForm
                 ApplyDeviceChange(() => { devices.SetAvailableAddress(null); StopAvailability(); }, "Availability is off.", redraw: true);
             else if (network.SelectedItem is NetworkChoice selected)
                 ApplyDeviceChange(() => StartAvailability(selected.Address, persist: true),
-                    $"Available to paired devices on {selected.Address}.", redraw: true);
+                    AvailabilityText(selected.Address), redraw: true);
         };
         settings.Controls.Add(ButtonRow(network, enable));
+        var importRelay = ActionButton("Import relay setup", secondary: true);
+        var removeRelay = ActionButton("Remove relay setup", secondary: true);
+        removeRelay.Enabled = devices.Relay is not null;
+        importRelay.Click += (_, _) =>
+        {
+            using var picker = new OpenFileDialog { Title = "Choose PilixSpan relay setup", Filter = "JSON setup files|*.json" };
+            if (picker.ShowDialog(this) == DialogResult.OK)
+                ApplyDeviceChange(() => ChangeRelay(RelaySetup.Read(picker.FileName)),
+                    "Relay setup imported. Import the same file on the other PC.", redraw: true);
+        };
+        removeRelay.Click += (_, _) => ApplyDeviceChange(() => ChangeRelay(null),
+            "Relay setup removed from this PC.", redraw: true);
+        var relayRow = ButtonRow(importRelay, removeRelay);
+        relayRow.Margin = new Padding(0, 5, 0, 0);
+        settings.Controls.Add(relayRow);
+        settings.Controls.Add(TextLabel(devices.Relay is { } relay ? $"Relay configured · {new Uri(relay.Url).Host}" :
+            "Import the relay setup on both PCs for internet access.", 10F, FontStyle.Regular, Muted));
         page.Controls.Add(settings, 0, 0);
         page.SetColumnSpan(settings, 2);
 
@@ -171,12 +189,20 @@ internal sealed partial class MainForm
     {
         try { change(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or
-            InvalidOperationException or System.Security.SecurityException)
+            InvalidOperationException or System.Security.SecurityException or JsonException or InvalidDataException)
         { message = "Could not save or apply that setting."; }
         catch (SocketException) { message = "Could not listen on that address. Check the selected network and port 46836."; }
         if (redraw)
             ShowDevicePage();
         SetStatus(ReadyLabel, message);
+    }
+
+    private void ChangeRelay(RelaySetup? relay)
+    {
+        devices.SetRelay(relay);
+        StopAvailability();
+        RefreshChoices();
+        RestoreAvailability();
     }
 
     private void RestoreAvailability()
@@ -187,9 +213,15 @@ internal sealed partial class MainForm
 
         if (!IsAssigned(address))
         {
-            SetStatus(ReadyLabel, "The saved network address is unavailable. Choose an address in Devices.");
-            return;
+            if (devices.Relay is null)
+            {
+                SetStatus(ReadyLabel, "The saved network address is unavailable. Choose an address in Devices.");
+                return;
+            }
+            address = IPAddress.Loopback;
         }
+        if (IPAddress.IsLoopback(address) && devices.Relay is null)
+            return;
 
         try { StartAvailability(address, persist: false); }
         catch (Exception ex) when (ex is SocketException or ArgumentException or InvalidOperationException or CryptographicException)
@@ -208,8 +240,14 @@ internal sealed partial class MainForm
             {
                 if (closing || desktopLocked)
                     return;
-                if (pairedListener is not null && !IsAssigned(pairedListener.Endpoint.Address))
-                    StopAvailability();
+                if (pairedListener is not null)
+                {
+                    IPAddress current = pairedListener.Endpoint.Address;
+                    if (!IsAssigned(current) || IPAddress.IsLoopback(current) &&
+                        IPAddress.TryParse(devices.AvailableAddress, out IPAddress? preferred) &&
+                        !preferred.Equals(current) && IsAssigned(preferred))
+                        StopAvailability();
+                }
                 if (activity is null && !preferencesOpen)
                     RestoreAvailability();
             });
@@ -229,9 +267,12 @@ internal sealed partial class MainForm
 
         pairedListener = listener;
         availability = new CancellationTokenSource();
-        SetStatus(ReadyLabel, $"Available to paired devices on {address}.");
+        SetStatus(ReadyLabel, AvailabilityText(address));
         _ = ListenForPairedDevicesAsync(listener, availability);
     }
+
+    private string AvailabilityText(IPAddress address) => devices.Relay is null ? $"Available to paired devices on {address}." :
+        IPAddress.IsLoopback(address) ? "Opening paired internet availability." : $"Available on {address}. Opening the internet relay.";
 
     private void StopAvailability()
     {
@@ -250,7 +291,10 @@ internal sealed partial class MainForm
             {
                 while (!lifetime.IsCancellationRequested)
                 {
-                    var incoming = await listener.AcceptAsync(devices.Authenticate, lifetime.Token);
+                    var incoming = devices.Relay is { } relay
+                        ? await listener.AcceptEitherAsync(relay, devices.PairedRelayRoom, null, devices.Authenticate, lifetime.Token,
+                            ready => ReportRelayStatus(lifetime, listener.Endpoint.Address, ready))
+                        : await listener.AcceptAsync(devices.Authenticate, lifetime.Token);
                     using var peer = incoming.Peer;
                     if (activity is null && !preferencesOpen && !desktopLocked && !closing && !lifetime.IsCancellationRequested &&
                         displays.SelectedItem is DisplayChoice display)
@@ -282,5 +326,20 @@ internal sealed partial class MainForm
                 }
             }
         }
+    }
+
+    private void ReportRelayStatus(CancellationTokenSource lifetime, IPAddress address, bool ready)
+    {
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (closing || activity is not null || preferencesOpen || availability != lifetime)
+                    return;
+                string direct = IPAddress.IsLoopback(address) ? "" : $"Direct on {address}. ";
+                SetStatus(ReadyLabel, direct + (ready ? "Paired internet relay ready." : "Internet relay unavailable. Retrying."));
+            });
+        }
+        catch (InvalidOperationException) { }
     }
 }

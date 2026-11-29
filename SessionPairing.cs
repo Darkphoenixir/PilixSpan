@@ -19,7 +19,7 @@ internal sealed class SessionPairing : FlowLayoutPanel
     private bool completed;
 
     internal SessionPairing(SessionWire wire, DeviceBook devices, IPAddress peerAddress, IPAddress? hostAddress,
-        CancellationToken cancellation, Action stop)
+        CancellationToken cancellation, Action stop, bool relayed = false)
     {
         this.wire = wire;
         this.devices = devices;
@@ -54,7 +54,7 @@ internal sealed class SessionPairing : FlowLayoutPanel
             trust.Click += async (_, _) => await ActAsync(async () =>
             {
                 string name = offeredDevice ?? throw new InvalidOperationException();
-                var pairing = devices.Grant(name, peerAddress, hostAddress);
+                var pairing = devices.Grant(name, relayed ? "Internet relay" : peerAddress.ToString(), hostAddress);
                 completed = true;
                 trust.Visible = decline.Visible = false;
                 try { await wire.SendPairGrantAsync(Environment.MachineName, pairing.Ticket, cancellation); }
